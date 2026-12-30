@@ -68,6 +68,7 @@ input[type=url]{font:inherit;width:100%;min-height:56px;border-radius:16px;borde
   <div id="linkBox" style="display:grid;gap:12px"><h2>Zagraj piosenkę</h2><input type="url" id="link" placeholder="Wklej link z YouTube" aria-label="Link z YouTube"><button id="load">Otwórz</button><button class="alt" id="midOnly">Mam plik .mid, gram bez YouTube</button><div id="saved" style="display:grid;gap:8px"></div></div>
   <p id="songMsg" role="status"></p>
   <div id="acts" style="display:grid;gap:10px" hidden><button id="listen">Rozpoznaj rytm (45 s)</button><button class="alt" id="tap">Wystukam tempo sam</button></div>
+  <button class="alt" id="simple" hidden></button>
   <div id="midBox" style="display:grid;gap:10px" hidden><h2 style="font-size:22px">Nuty z pliku MIDI</h2><p class="small" id="midMsg"></p>
     <div id="midGo" style="display:grid;gap:10px" hidden>
       <button id="midPlay">Graj z MIDI</button>
@@ -198,7 +199,7 @@ function backing(out,start,beat,bars){
 const LOG={lag:[],badClock:0,unknown:{},echo:0,runs:[],cal:null,midi:[],an:null};
 function report(){
   const sg=G.song,c=ctx&&ctx.getOutputTimestamp?ctx.getOutputTimestamp():null;
-  return JSON.stringify({wersja:6,przegladarka:navigator.userAgent,tryb:G.mode,kalibracja_ms:G.cal,ostatnia_kalibracja:LOG.cal,dzwiek:G.out,wyjscie_midi:!!mout(),
+  return JSON.stringify({wersja:7,przegladarka:navigator.userAgent,tryb:G.mode,kalibracja_ms:G.cal,ostatnia_kalibracja:LOG.cal,dzwiek:G.out,wyjscie_midi:!!mout(),
     zegar_midi_ms:LOG.lag.length?{mediana:med(LOG.lag),min:Math.min(...LOG.lag),max:Math.max(...LOG.lag),zle:LOG.badClock}:null,
     audio:ctx?{base_ms:Math.round((ctx.baseLatency||0)*1000),output_ms:Math.round((ctx.outputLatency||0)*1000),skew_znacznik:c?Math.round(c.performanceTime-c.contextTime*1000):null,skew_opoznienie:Math.round(performance.now()-(ctx.currentTime-(ctx.outputLatency||ctx.baseLatency||0))*1000)}:null,
     echa_odrzucone:LOG.echo,nieznane_nuty:LOG.unknown,midi:LOG.midi,piosenka:sg?{id:sg.id,tempo:sg.bpm,t0:sg.t0,rytm:sg.pat,styl:sg.style,przesuniecie:sg.nudge||0,podazaj:!!sg.follow,nuty:sg.chart?{plik:sg.chartName,ile:sg.chart.length,dopasowanie:LOG.sync||sg.syncV,punkty:sg.sync&&sg.sync.length,tempoPliku:sg.tm&&sg.tm.slice(0,4)}:null,analiza:LOG.an}:null,stan_dzwieku:window.__audio?__audio():null,proby:LOG.runs.slice(-12)});
@@ -503,8 +504,11 @@ $("midPick").onclick=()=>$("midFile").click();
 $("midFile").onchange=async e=>{const x=e.target.files[0];e.target.value="";if(!x)return;try{setChart(readMidi(await x.arrayBuffer()),x.name)}catch(er){(G.song?$("midMsg"):$("songMsg")).textContent=er instanceof RangeError?"Plik MIDI jest uszkodzony.":er.message}};
 $("midOff").onclick=()=>{const S=G.song;for(const k of ["chart","tune","prog","tm","sync","syncV","map"])delete S[k];if(hasYt(S))saveSong();else{store.set("songs",store.get("songs",[]).filter(x=>x.id!==S.id));closeSong()}songUi()};
 $("deco").onclick=()=>{G.song.deco=!G.song.deco;saveSong();midiUi();paint()};
+const simple=()=>{const v=G.song.simple;return v==null?G.mode==="kid":v},onBeat=b=>Math.abs(b-Math.round(b))<=.04; // uproszczone: tylko uderzenia na ćwierćnuty
 const mScale=()=>G.song.speed||(G.mode==="kid"?.7:1),bars=()=>Math.floor(G.song.chart[G.song.chart.length-1][0]/4)+1;
-function midiUi(){const S=G.song,c=S.chart;$("midGo").hidden=$("midOff").hidden=!c;$("gridMsg").hidden=$("deco").hidden=!!c||!S.pat;$("deco").textContent="Dodaj crash i tomy co 8 taktów: "+(S.deco?"tak":"nie");$("deco").setAttribute("aria-pressed",!!S.deco);
+function midiUi(){const S=G.song,c=S.chart;$("simple").hidden=!(c||S.pat);const easy=simple(),all=c?c.length:0,few=c?c.filter(e=>onBeat(e[0])).length:0;
+  $("simple").textContent=easy?"Nuty: uproszczone"+(c?" ("+few+" z "+all+")":"")+". Dotknij, żeby widzieć wszystkie":"Nuty: wszystkie"+(c?" ("+all+")":"")+". Dotknij, żeby uprościć";$("simple").setAttribute("aria-pressed",easy);
+  $("midGo").hidden=$("midOff").hidden=!c;$("gridMsg").hidden=$("deco").hidden=!!c||!S.pat;$("deco").textContent="Dodaj crash i tomy co 8 taktów: "+(S.deco?"tak":"nie");$("deco").setAttribute("aria-pressed",!!S.deco);
   $("midPick").textContent=c?"Wczytaj inny plik .mid":"Wczytaj plik .mid";$("midFind").hidden=!hasYt(S);$("midFind").href="https://www.google.com/search?q="+encodeURIComponent((S.title||"").replace(/[([].*?[)\]]/g,"")+" midi file drums");
   if(!c){$("midMsg").textContent="Najdokładniejszy sposób: pełna partia perkusji z pliku. Gdy ją wczytasz, zastąpi rozpoznawanie ze słuchu.";return}
   if(!S.tune||!S.tm){$("midGo").hidden=true;$("midPick").textContent="Wczytaj plik .mid jeszcze raz";$("midMsg").textContent="Te nuty zapisała starsza wersja apki, bez podkładu i tempa. Wczytaj plik jeszcze raz.";return}
@@ -516,11 +520,11 @@ function midiUi(){const S=G.song,c=S.chart;$("midGo").hidden=$("midOff").hidden=
 const mSet=(k,v)=>{G.song[k]=v;saveSong();midiUi()};
 $("mSlow").onclick=()=>mSet("speed",Math.max(.4,Math.round(mScale()*20-1)/20));$("mFast").onclick=()=>mSet("speed",Math.min(1.3,Math.round(mScale()*20+1)/20));
 $("mBack").onclick=()=>mSet("from",Math.max(0,(G.song.from||0)-4));$("mFwd").onclick=()=>mSet("from",Math.min(Math.max(0,bars()-4),(G.song.from||0)+4));
-$("guide").onclick=()=>mSet("guide",!G.song.guide);$("midPlay").onclick=()=>playMidi();
+$("simple").onclick=()=>mSet("simple",!simple());$("guide").onclick=()=>mSet("guide",!G.song.guide);$("midPlay").onclick=()=>playMidi();
 // ---------- Granie z podkładem z pliku: ten sam zegar gra muzykę i ocenia uderzenia ----------
 const DN={ki:36,sn:38,hh:42,cr:49,ri:51,t1:50,t2:47,t3:43};
 async function playMidi(){
-  await audio();awake();try{yp&&yp.pauseVideo()}catch{}const S=G.song,o=bus(),sc=mScale(),fs=secMap(S.tm),b0=(S.from||0)*4,z=fs(b0),sec=b=>(fs(b)-z)/sc,kid=G.mode==="kid";
+  await audio();awake();try{yp&&yp.pauseVideo()}catch{}const S=G.song,o=bus(),sc=mScale(),fs=secMap(S.tm),b0=(S.from||0)*4,z=fs(b0),sec=b=>(fs(b)-z)/sc,kid=simple();
   G.mid=true;const beat=sec(b0+1);G.bpm=60/beat;G.start=ctx.currentTime+.4+4*beat;for(let i=0;i<4;i++)tone(o,G.start-(4-i)*beat,i?900:1300,.06,.5,"square");
   G.extra=0;G.raw=[];G.fx=[];const ev=S.chart.filter(e=>e[0]>=b0-.02);G.notes=ev.filter(([b])=>!kid||Math.abs(b-Math.round(b))<.04).map(([b,k])=>({k,t:sec(b),st:""}));
   if(!G.notes.length){G.mid=false;stopBus();return msg("Od tego taktu nie ma już nut.")}
@@ -528,7 +532,7 @@ async function playMidi(){
   // kanały pliku na kanały 1-7 modułu, ósmy to metronom
   const chs=[...new Set(S.tune.map(e=>e[2]))].slice(0,7),per=G.out==="per"&&mout();if(per)chs.forEach((c,i)=>mout().send([0xC0|i,S.prog[c]||0]));
   G.tuneQ=S.tune.filter(e=>e[0]>=b0-.02&&chs.includes(e[2])).map(e=>[sec(e[0]),Math.max(.06,sec(e[0]+e[1])-sec(e[0])),chs.indexOf(e[2]),e[3],e[4]]);if(S.guide)for(const [b,k] of ev)G.tuneQ.push([sec(b),.1,9,k,95]);G.tuneQ.sort((a,b)=>a[0]-b[0]);G.tuneI=0;
-  G.phase="run";show("play");resize();$("cap").textContent="MIDI, tempo "+Math.round(G.bpm);loop();
+  G.phase="run";show("play");resize();$("cap").textContent=(kid?"Uproszczone":"Wszystkie nuty")+", tempo "+Math.round(G.bpm);loop();
 }
 setInterval(()=>{const Q=G.tuneQ;if(!Q||!ctx||!G.bus)return;const lim=ctx.currentTime+.5,per=G.out==="per"&&mout();
   for(;G.tuneI<Q.length;G.tuneI++){const [t,len,c,n,v]=Q[G.tuneI],at=G.start+t;if(at>lim)break;if(at<ctx.currentTime-.05)continue;
@@ -579,7 +583,7 @@ function bestShift(){
 $("fit").onclick=()=>{const v=G.fit;if(onYt())nudge(v);else{G.cal+=v;store.set(calKey(),G.cal)}$("fit").hidden=true;$("resP").textContent="Znaczniki przesunięte o "+(v>0?"+":"−")+Math.abs(v)+" ms. Zagraj jeszcze raz."};
 $("playTop").onclick=()=>playSong(0);$("playHere").onclick=()=>playSong(yp.getCurrentTime());
 async function playSong(from){
-  await audio();awake();G.from=from;const S=G.song,beat=60/S.bpm,bar=4*beat,kid=G.mode==="kid";G.bpm=S.bpm;G.mid=false;G.lines=null;
+  await audio();awake();G.from=from;const S=G.song,beat=60/S.bpm,bar=4*beat,kid=simple();G.bpm=S.bpm;G.mid=false;G.lines=null;
   let list=[];const c16=beat/4; // [czas filmu, pad]
   const mp=S.chart&&lineMap(S.sync);if(mp)for(const [b,k] of S.chart){if(kid&&Math.abs(b-Math.round(b))>.04)continue;const t=mp(b);if(t>from+1.2)list.push([t,k])}
   yOff=[];yp.seekTo(from,true);yp.playVideo();
@@ -598,7 +602,7 @@ async function playSong(from){
 function dbgUi(){$("dbgOn").setAttribute("aria-pressed",G.dbg);$("dbg").hidden=!G.dbg;$("kitTry").hidden=!G.dbg;for(const x of ["home","song","res"])$(x).style.paddingBottom=G.dbg?"130px":""}
 $("dbgOn").onclick=()=>{G.dbg=!G.dbg;store.set("dbg",G.dbg);dbgUi()};
 setInterval(()=>{if(!G.dbg)return;const h=G.notes.filter(x=>x.st==="hit").slice(-8).map(x=>Math.round(x.d));
-  $("dbg").textContent="v6 "+G.phase+" | MIDI "+(G.midi?"ok":"brak")+" opóźn. "+(LOG.lag.length?med(LOG.lag).toFixed(1):"-")+" ms, zły zegar "+LOG.badClock+", echa "+LOG.echo+"\naudio "+(ctx?ctx.state+" wyjście "+Math.round((ctx.outputLatency||0)*1000)+" ms, skew "+(skew==null?"-":Math.round(skew)):"-")+" | kalibr. "+G.cal+" ms"
+  $("dbg").textContent="v7 "+G.phase+" | MIDI "+(G.midi?"ok":"brak")+" opóźn. "+(LOG.lag.length?med(LOG.lag).toFixed(1):"-")+" ms, zły zegar "+LOG.badClock+", echa "+LOG.echo+"\naudio "+(ctx?ctx.state+" wyjście "+Math.round((ctx.outputLatency||0)*1000)+" ms, skew "+(skew==null?"-":Math.round(skew)):"-")+" | kalibr. "+G.cal+" ms"
    +(G.song?"\nfilm "+(yLast<0?"-":yLast.toFixed(2))+" s, gra "+playing()+", tempo "+G.song.bpm+", raz "+(+G.song.t0||0).toFixed(3)+", pewność "+(LOG.an?LOG.an.conf:"-")+", poz. "+(G.phase==="run"?posAt(performance.now()).toFixed(2):"-"):"")
    +"\ndźwięk "+(G.out==="per"?"moduł, wyjście MIDI "+(mout()?"ok":"BRAK"):"telefon")+" | odchyłki "+(h.join(" ")||"-")+" | dodatkowe "+G.extra+(window.__audio?"\ntelefon: "+__audio():"")+"\n"+LOG.midi.slice(-4).join(" · ")},200);
 function outUi(){$("outBtn").textContent=G.out==="per"?"Dźwięk lekcji: słuchawki perkusji":"Dźwięk lekcji: głośnik telefonu"}
