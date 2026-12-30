@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test perkusji MIDI</title>
+<style>
+:root{--bg:#14171f;--card:#1f2430;--fg:#f2f4f8;--dim:#aab3c5;--acc:#ffb020;--ok:#4cd08a;--bad:#ff7a70}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.45 system-ui,sans-serif;padding:16px}
+main{max-width:640px;margin:0 auto;display:grid;gap:14px}
+h1{font-size:24px;margin:4px 0}h2{font-size:18px;margin:0 0 8px}
+section{background:var(--card);border-radius:14px;padding:16px}
+p{margin:0 0 10px}.dim{color:var(--dim);font-size:15px}
+button{font:inherit;font-weight:600;min-height:48px;padding:10px 18px;border:0;border-radius:10px;background:var(--acc);color:#1a1300;margin:0 6px 8px 0}
+button.sec{background:#343c4e;color:var(--fg)}button:disabled{opacity:.45}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+#hit{font-size:30px;font-weight:700;min-height:44px}
+#bar{height:14px;background:#343c4e;border-radius:7px;overflow:hidden}#bar i{display:block;height:100%;width:0;background:var(--acc)}
+#ask{font-size:22px;font-weight:700}
+table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #343c4e}td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+textarea{width:100%;height:170px;background:#11141b;color:var(--fg);border:1px solid #343c4e;border-radius:8px;font:13px/1.4 monospace;padding:8px;margin-bottom:8px}
+</style>
+</head>
+<body>
+<main>
+<h1>Test perkusji MIDI</h1>
+
+<section>
+<h2>1. Połączenie</h2>
+<p class="dim">Podłącz włączony moduł kablem USB do telefonu lub tabletu, potem dotknij przycisku i zezwól na MIDI.</p>
+<button id="connect">Połącz</button>
+<p id="status" role="status">Niepołączono.</p>
+</section>
+
+<section>
+<h2>2. Uderzenia</h2>
+<div id="hit">–</div>
+<div id="bar"><i></i></div>
+<p class="dim" id="hitinfo" style="margin-top:8px">Uderz w dowolny pad.</p>
+</section>
+
+<section>
+<h2>3. Rozpoznanie padów</h2>
+<p id="ask">Naciśnij start i uderzaj w pad, o który proszę.</p>
+<button id="learn" disabled>Start</button><button id="skip" class="sec" disabled>Nie mam, pomiń</button>
+<table><tbody id="map"></tbody></table>
+</section>
+
+<section>
+<h2>4. Timing</h2>
+<p class="dim">Zagrasz 16 uderzeń werbla równo z kliknięciem metronomu, w tempie 80. Najpierw 4 kliknięcia na wejście. Użyj głośnika telefonu, nie Bluetootha.</p>
+<button id="timing" disabled>Start</button>
+<p id="tres" role="status"></p>
+</section>
+
+<section>
+<h2>5. Raport</h2>
+<textarea id="report" readonly aria-label="Raport"></textarea>
+<button id="copy">Kopiuj raport</button><span id="copied" role="status"></span>
+</section>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const PADS=["Stopa","Werbel","Hi-hat zamknięty","Hi-hat otwarty","Tom 1","Tom 2","Tom 3 (podłogowy)","Crash","Ride"];
+const S={inputs:[],error:null,map:{},seen:{},delays:[],other:{},timing:null};
+let access=null,learnIdx=-1,lastLearn=-1e9,run=null,ctx=null;
+
+const median=a=>{if(!a.length)return null;const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2};
+const pct=(a,p)=>{if(!a.length)return null;const s=[...a].sort((x,y)=>x-y);return s[Math.min(s.length-1,Math.floor(p*s.length))]};
+const r1=x=>x==null?null:Math.round(x*10)/10;
+
+function status(t,cls){$("status").textContent=t;$("status").className=cls||""}
+function report(){
+  $("report").value=JSON.stringify({
+    przegladarka:navigator.userAgent,bezpieczny_kontekst:isSecureContext,web_midi:!!navigator.requestMIDIAccess,
+    urzadzenia:S.inputs,blad:S.error,pady:S.map,nuty_kanal_liczba_vmin_vmax:S.seen,inne_komunikaty:S.other,
+    opoznienie_przegladarki_ms:{n:S.delays.length,mediana:r1(median(S.delays)),p95:r1(pct(S.delays,.95))},timing:S.timing
+  },null,1);
+}
+function refresh(){
+  // Brak zaufania do nazw z urządzenia: tylko textContent, nigdy innerHTML.
+  const ins=[...access.inputs.values()];
+  S.inputs=ins.map(i=>({nazwa:i.name,producent:i.manufacturer,stan:i.state}));
+  ins.forEach(i=>{i.onmidimessage=onMidi});
+  const on=ins.filter(i=>i.state==="connected");
+  if(on.length)status("Połączono: "+on.map(i=>i.name||"bez nazwy").join(", "),"ok");
+  else status("Zgoda jest, ale telefon nie widzi modułu. Sprawdź, czy moduł jest włączony, kabel przesyła dane, a w powiadomieniu USB Androida telefon jest hostem.","bad");
+  $("learn").disabled=$("timing").disabled=!on.length;
+  report();
+}
+$("connect").onclick=async()=>{
+  if(!navigator.requestMIDIAccess){
+    S.error="brak Web MIDI";
+    status(isSecureContext?"Ta przeglądarka nie obsługuje MIDI. Otwórz stronę w Chrome.":"Strona musi być otwarta przez adres https://, a nie jako plik z pamięci telefonu.","bad");
+    return report();
+  }
+  try{access=await navigator.requestMIDIAccess();S.error=null;access.onstatechange=refresh;refresh()}
+  catch(e){S.error=e.name+": "+e.message;status("Brak zgody na MIDI ("+e.name+"). Sprawdź uprawnienia strony w Chrome.","bad");report()}
+};
+function onMidi(e){
+  const now=performance.now(),d=e.data,type=d[0]&0xf0,ch=(d[0]&15)+1;
+  if(d[0]>=0xf0)return;
+  if(type!==0x90){if(type!==0x80){const k=(type===0xb0?"CC"+d[1]:"0x"+type.toString(16));S.other[k]=(S.other[k]||0)+1;report()}return}
+  if(d[2]===0)return; // note-on z siłą 0 oznacza note-off
+  const note=d[1],vel=d[2],t=e.timeStamp||now;
+  S.delays.push(now-t);if(S.delays.length>1000)S.delays.shift();
+  const s=S.seen[note]||(S.seen[note]=[ch,0,127,0]);s[1]++;s[2]=Math.min(s[2],vel);s[3]=Math.max(s[3],vel);
+  $("hit").textContent=S.map[note]||"Nuta "+note;
+  $("hitinfo").textContent="Nuta "+note+", siła "+vel+" / 127, kanał "+ch;
+  $("bar").firstElementChild.style.width=(vel/127*100)+"%";
+  if(learnIdx>=0)learnHit(note,t);
+  if(run)run.hits.push({note,t});
+  report();
+}
+function ask(){
+  if(learnIdx>=PADS.length){learnIdx=-1;$("ask").textContent="Gotowe.";$("learn").textContent="Od nowa";$("learn").disabled=false;$("skip").disabled=true;return report()}
+  $("ask").textContent="Uderz: "+PADS[learnIdx];
+}
+function row(a,b){const tr=document.createElement("tr");[a,b].forEach(x=>{const td=document.createElement("td");td.textContent=x;tr.append(td)});$("map").append(tr)}
+function learnHit(note,t){
+  if(t-lastLearn<400)return; // jedno uderzenie nie może zaliczyć dwóch padów
+  lastLearn=t;
+  if(S.map[note]){$("ask").textContent="Nuta "+note+" to już "+S.map[note]+". Uderz: "+PADS[learnIdx]+" albo pomiń.";return}
+  S.map[note]=PADS[learnIdx];row(PADS[learnIdx],"nuta "+note);learnIdx++;ask();
+}
+$("learn").onclick=()=>{S.map={};$("map").replaceChildren();learnIdx=0;$("learn").disabled=true;$("skip").disabled=false;ask()};
+$("skip").onclick=()=>{row(PADS[learnIdx],"brak");learnIdx++;ask()};
+
+// Przelicza czas audio na zegar performance.now(), którego używa MIDI.
+function audioToPerf(at){
+  const o=ctx.getOutputTimestamp&&ctx.getOutputTimestamp();
+  if(o&&o.contextTime>0&&o.performanceTime>0)return o.performanceTime+(at-o.contextTime)*1000;
+  return performance.now()+(at-ctx.currentTime+(ctx.outputLatency||ctx.baseLatency||0))*1000;
+}
+$("timing").onclick=async()=>{
+  $("timing").disabled=true;$("tres").className="";
+  ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
+  const beat=.75,start=ctx.currentTime+.5,times=[];
+  for(let i=0;i<20;i++){
+    const at=start+i*beat,o=ctx.createOscillator(),g=ctx.createGain();
+    o.frequency.value=i%4?1000:1500;g.gain.setValueAtTime(.5,at);g.gain.exponentialRampToValueAtTime(.001,at+.05);
+    o.connect(g).connect(ctx.destination);o.start(at);o.stop(at+.06);if(i>=4)times.push(at);
+  }
+  run={hits:[]};$("tres").textContent="4 kliknięcia na wejście, potem graj…";
+  setTimeout(()=>{
+    const hits=run.hits;run=null;const used=new Set(),off=[];
+    for(const at of times){
+      const p=audioToPerf(at);let best=-1;
+      hits.forEach((h,i)=>{if(!used.has(i)&&Math.abs(h.t-p)<300&&(best<0||Math.abs(h.t-p)<Math.abs(hits[best].t-p)))best=i});
+      if(best>=0){used.add(best);off.push(hits[best].t-p)}
+    }
+    const m=median(off),spread=off.length?median(off.map(x=>Math.abs(x-m))):null;
+    S.timing={trafione:off.length,z:16,uderzenia_dodatkowe:hits.length-off.length,mediana_ms:r1(m),rozrzut_mad_ms:r1(spread),odchylki_ms:off.map(r1)};
+    if(off.length<8){$("tres").className="bad";$("tres").textContent="Dopasowano tylko "+off.length+" z 16 uderzeń. Spróbuj jeszcze raz."}
+    else $("tres").textContent="Dopasowano "+off.length+" z 16. Przesunięcie: "+r1(m)+" ms ("+(m>0?"za późno":"za wcześnie")+"), typowy rozrzut: ±"+r1(spread)+" ms.";
+    $("timing").disabled=false;report();
+  },(.5+20*beat+.4)*1000);
+};
+$("copy").onclick=async()=>{
+  try{await navigator.clipboard.writeText($("report").value)}catch{$("report").select();document.execCommand("copy")}
+  $("copied").textContent="Skopiowano";
+};
+report();
+</script>
+</body>
+</html>
