@@ -138,7 +138,7 @@ class MainActivity : Activity() {
         }
         @JavascriptInterface fun micAllowed(k: String): Boolean = k == key && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         @JavascriptInterface fun micAsk(k: String) { if (k == key) runOnUiThread { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1) } }
-        @JavascriptInterface fun recStart(k: String, seconds: Int): Boolean = micAllowed(k) && recorder.start(minOf(seconds, 120))
+        @JavascriptInterface fun recStart(k: String, seconds: Int): Boolean = micAllowed(k) && recorder.start(minOf(seconds, 480))
         @JavascriptInterface fun recStop(k: String) { if (k == key) recorder.stop() }
         @JavascriptInterface fun recSeconds(k: String): Double = if (k == key) recorder.seconds() else 0.0
         @JavascriptInterface fun recStartMs(k: String): Double = if (k == key) recorder.startMs else 0.0

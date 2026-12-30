@@ -17,7 +17,8 @@ class Recorder(context: Context) {
     private val rate = 48000
     @Volatile private var running = false
     private var thread: Thread? = null
-    @Volatile private var data = ByteArray(0)
+    private val chunk = 480000 // 5 s dźwięku; odebrane porcje są zwalniane, więc długi utwór nie zapełnia pamięci
+    private val chunks = ArrayList<ByteArray?>()
     @Volatile private var filled = 0
     /** Chwila pierwszej próbki według System.nanoTime, w ms. */
     @Volatile var startMs = 0.0; private set
@@ -31,15 +32,18 @@ class Recorder(context: Context) {
             catch (e: Exception) { return false }
         if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); return false }
         for (d in audio.getDevices(AudioManager.GET_DEVICES_INPUTS)) if (d.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) { rec.setPreferredDevice(d); break }
-        val buffer = ByteArray(rate * 2 * seconds)
-        data = buffer; filled = 0; startMs = 0.0; running = true
+        val limit = rate * 2 * seconds
+        clear(); startMs = 0.0; running = true
         val t = Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
             try {
                 rec.startRecording()
                 var first = Double.MAX_VALUE
-                while (running && filled < buffer.size) {
-                    val n = rec.read(buffer, filled, minOf(960, buffer.size - filled))
+                while (running && filled < limit) {
+                    val at = filled % chunk
+                    if (at == 0) synchronized(chunks) { chunks.add(ByteArray(chunk)) }
+                    val buffer = synchronized(chunks) { chunks[filled / chunk] } ?: break
+                    val n = rec.read(buffer, at, minOf(960, chunk - at))
                     if (n <= 0) break
                     filled += n
                     first = minOf(first, System.nanoTime() / 1e6 - filled / 2 * 1000.0 / rate) // najszybszy odczyt jest najbliżej prawdy
@@ -54,11 +58,14 @@ class Recorder(context: Context) {
 
     fun stop() { running = false; try { thread?.join(600) } catch (e: InterruptedException) { }; thread = null }
     fun seconds(): Double = filled / 2.0 / rate
+    /** Pełna porcja albo, po zatrzymaniu, niepełna ostatnia. Pusty napis: jeszcze nie ma. */
     fun part(index: Int): String {
-        val size = 480000; val from = index * size
-        return if (from >= filled) "" else Base64.encodeToString(data, from, minOf(size, filled - from), Base64.NO_WRAP)
+        val size = minOf(chunk, filled - index * chunk)
+        if (size <= 0 || (size < chunk && running)) return ""
+        val bytes = synchronized(chunks) { val b = chunks.getOrNull(index); if (b != null && size == chunk) chunks[index] = null; b } ?: return ""
+        return Base64.encodeToString(bytes, 0, size, Base64.NO_WRAP)
     }
-    fun clear() { data = ByteArray(0); filled = 0 }
+    fun clear() { synchronized(chunks) { chunks.clear() }; filled = 0 }
 
     /** Stan dźwięku do raportu: tryb 0 = muzyka, 3 = rozmowa (to on przygłusza słuchawki). */
     @Suppress("DEPRECATION")
