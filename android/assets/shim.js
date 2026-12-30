@@ -14,6 +14,13 @@ if(q)navigator.permissions.query=d=>d&&d.name==="midi"?Promise.resolve({state:"g
 window.SpeechSynthesisUtterance=function(t){this.text=t};
 Object.defineProperty(window,"speechSynthesis",{value:{cancel(){N.hush(K)},speak(u){N.say(K,u.text)}}});
 Object.defineProperty(navigator,"clipboard",{value:{writeText:async t=>N.copy(K,t)}});
+window.__audio=()=>N.audioState(K);window.__bt=()=>N.wireless(K);
+let perm=null;window.__perm=ok=>{perm&&perm(ok);perm=null};
+window.__rec={
+  async start(sec){if(!N.micAllowed(K)&&!await new Promise(ok=>{perm=ok;N.micAsk(K)}))return"zgoda";return N.recStart(K,sec)?"":"mikrofon"},
+  seconds:()=>N.recSeconds(K),stop:()=>N.recStop(K),
+  take(){const t=N.recStartMs(K)+off,parts=[];let n=0;for(let i=0;;i++){const b=N.recPart(K,i);if(!b)break;const s=atob(b),a=new Float32Array(s.length>>1);for(let j=0;j<a.length;j++){let v=s.charCodeAt(2*j)|s.charCodeAt(2*j+1)<<8;if(v>32767)v-=65536;a[j]=v/32768}parts.push(a);n+=a.length}
+    N.recClear(K);const x=new Float32Array(n);let p=0;for(const a of parts){x.set(a,p);p+=a.length}return{x,t,sr:48000}}};
 // Przycisk Wstecz: zamknij grę, potem piosenkę, potem apkę.
 window.__back=()=>{for(const [s,b] of [["play","quit"],["res","home2"],["song","songBack"]]){const e=document.getElementById(s);if(e&&e.classList.contains("on")){document.getElementById(b).click();return true}}
   if(!document.getElementById("home")){history.back();return true}return false};

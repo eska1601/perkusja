@@ -14,6 +14,7 @@ import android.speech.tts.TextToSpeech
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -31,13 +32,15 @@ class MainActivity : Activity() {
     private lateinit var midi: Midi
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var micRequest: PermissionRequest? = null
+    private lateinit var recorder: Recorder
+    private var files: ValueCallback<Array<Uri>>? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.parseColor("#0f3d3e")
         window.navigationBarColor = Color.parseColor("#0f3d3e")
+        recorder = Recorder(this)
         midi = Midi(this,
             { s, a, b, t -> runOnUiThread { js("window.__midi&&__midi(${t / 1e6},$s,$a,$b)") } },
             { d -> runOnUiThread { js("window.__ports&&__ports(${JSONObject.quote(d)})") } })
@@ -53,7 +56,7 @@ class MainActivity : Activity() {
         web.settings.domStorageEnabled = true
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.settings.allowFileAccess = false
-        web.settings.allowContentAccess = false
+        web.settings.allowContentAccess = true // potrzebne do odczytu wybranego pliku .mid
         web.settings.textZoom = 100
         web.addJavascriptInterface(Bridge(), "PerkNative")
         web.setWebViewClient(Client())
@@ -65,7 +68,7 @@ class MainActivity : Activity() {
     private fun js(code: String) = web.evaluateJavascript(code, null)
 
     override fun onStart() { super.onStart(); midi.start() }
-    override fun onStop() { midi.stop(); tts?.stop(); super.onStop() }
+    override fun onStop() { midi.stop(); recorder.stop(); tts?.stop(); super.onStop() }
     override fun onResume() { super.onResume(); web.onResume() }
     override fun onPause() { web.onPause(); super.onPause() }
     override fun onDestroy() { tts?.shutdown(); web.destroy(); super.onDestroy() }
@@ -75,10 +78,14 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(code: Int, names: Array<out String>, results: IntArray) {
-        val request = micRequest ?: return
-        micRequest = null
-        if (results.isNotEmpty() && results[0] == PackageManager.PERMISSION_GRANTED) request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-        else request.deny()
+        js("window.__perm&&__perm(${results.isNotEmpty() && results[0] == PackageManager.PERMISSION_GRANTED})")
+    }
+
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        if (code != 2) return super.onActivityResult(code, result, data)
+        val uri = if (result == RESULT_OK) data?.data else null
+        files?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+        files = null
     }
 
     private inner class Client : WebViewClient() {
@@ -108,14 +115,15 @@ class MainActivity : Activity() {
     }
 
     private inner class Chrome : WebChromeClient() {
-        override fun onPermissionRequest(request: PermissionRequest) {
-            val ours = request.origin.host == host && request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
-            when {
-                !ours -> request.deny()
-                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED ->
-                    request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-                else -> { micRequest?.deny(); micRequest = request; requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1) }
-            }
+        // Mikrofon obsługuje Recorder; strona (i ramka YouTube) nie dostaje żadnych uprawnień.
+        override fun onPermissionRequest(request: PermissionRequest) = request.deny()
+
+        override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+            files?.onReceiveValue(null)
+            files = callback
+            return try {
+                startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 2); true
+            } catch (e: Exception) { files = null; false }
         }
     }
 
@@ -128,6 +136,16 @@ class MainActivity : Activity() {
             val b = bytes.split(',').mapNotNull { it.toIntOrNull()?.toByte() }.toByteArray()
             if (b.isNotEmpty()) midi.send(b, if (atMs > 0) (atMs * 1e6).toLong() else System.nanoTime())
         }
+        @JavascriptInterface fun micAllowed(k: String): Boolean = k == key && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        @JavascriptInterface fun micAsk(k: String) { if (k == key) runOnUiThread { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1) } }
+        @JavascriptInterface fun recStart(k: String, seconds: Int): Boolean = micAllowed(k) && recorder.start(minOf(seconds, 120))
+        @JavascriptInterface fun recStop(k: String) { if (k == key) recorder.stop() }
+        @JavascriptInterface fun recSeconds(k: String): Double = if (k == key) recorder.seconds() else 0.0
+        @JavascriptInterface fun recStartMs(k: String): Double = if (k == key) recorder.startMs else 0.0
+        @JavascriptInterface fun recPart(k: String, i: Int): String = if (k == key) recorder.part(i) else ""
+        @JavascriptInterface fun recClear(k: String) { if (k == key) recorder.clear() }
+        @JavascriptInterface fun audioState(k: String): String = if (k == key) recorder.state() else ""
+        @JavascriptInterface fun wireless(k: String): Boolean = k == key && recorder.wireless()
         @JavascriptInterface fun say(k: String, text: String) {
             if (k == key && ttsReady) runOnUiThread { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "p") }
         }
